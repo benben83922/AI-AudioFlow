@@ -66,6 +66,7 @@ class ServicesMixin:
     _wsl_docker_cache: tuple[float, bool, str] | None = None  # (時間, ok, message)
     _shutting_down = False  # 關閉流程已確認 → 放行視窗關閉
     _starting: set = set()  # 正在啟動中的服務 key（讓前端顯示「啟動中」）
+    _llm_autostart_suppressed = False  # 使用者手動停過 llm-service → 不自動重試補起
 
     # ── docker compose 執行（Windows 走 WSL）──
 
@@ -291,6 +292,31 @@ class ServicesMixin:
         self.__class__._services_cache = (now, out)
         return _ok(out)
 
+    def _retry_llm_service_if_down(self, services: dict) -> None:
+        """Docker 上線後自動補起 llm-service（比照 whisper 的背景重試）。
+
+        情境：app 啟動當下 Docker 尚未就緒 → 管線判為 native、llm-service 未隨之
+        啟動；稍後 Docker 上線，前端輪詢 get_environment_status 走到這裡，把「該起
+        而未起」的 llm-service 背景補拉。start_service 冪等且非阻塞，重複呼叫安全。
+
+        不重試的情況（尊重使用者意願／避免無謂重打）：
+            - 使用者手動停過（_llm_autostart_suppressed）—— 比照 whisper 不重拉手動停的服務。
+            - 已在執行 / 正在啟動中。
+            - 未填 Claude token —— 未填屬正常狀態（見 CORE_SERVICES 說明），不該自動起。
+        呼叫端已確保此時為 docker 模式且 Docker/WSL 依賴就緒。
+        """
+        if self._llm_autostart_suppressed:
+            return
+        svc = services.get("llm_service")
+        if not svc or svc.get("running") or svc.get("status") == "starting":
+            return
+        if "llm_service" in self._starting:
+            return
+        if not self._claude_token():
+            return
+        logger.info("Docker 已就緒但 llm-service 未啟動，背景自動補起…")
+        self.start_service("llm_service")
+
     def _services_status_native(self) -> dict:
         """native 模式服務狀態（前端服務頁共用 key）。
 
@@ -506,6 +532,10 @@ class ServicesMixin:
         if self._pipeline_mode() == "native" and key != "stt_worker":
             return _ok({"message": f"{NATIVE_SERVICE_META[key]['name']}為本機引擎，無需啟動"})
 
+        # 使用者（或自動重試）明確要啟動 llm-service → 解除「手動停止」抑制，恢復自動補起
+        if key == "llm_service":
+            self.__class__._llm_autostart_suppressed = False
+
         ok, msg = self._service_deps_ok(key)
         if not ok:
             return _err(ErrorType.DOCKER_UNAVAILABLE, msg)
@@ -540,6 +570,10 @@ class ServicesMixin:
 
         if self._pipeline_mode() == "native" and key != "stt_worker":
             return _ok({"message": f"{NATIVE_SERVICE_META[key]['name']}為本機引擎，無需停止"})
+
+        # 使用者手動停止 llm-service → 抑制自動重試，避免違反意願一直被重起
+        if key == "llm_service":
+            self.__class__._llm_autostart_suppressed = True
 
         if key == "whisper":
             ok = self.stop_stt_container()

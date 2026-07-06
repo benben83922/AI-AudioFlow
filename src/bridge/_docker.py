@@ -271,6 +271,9 @@ class DockerMixin:
             required = [services[k] for k in RECORD_REQUIRED_SERVICES if k in services]
             services_ready = all(s["running"] for s in required)
             not_running = [s["name"] for s in required if not s["running"]]
+            # Docker 已就緒但 llm-service 該起而未起（例如 app 啟動時 Docker 還沒好、
+            # 管線先判為 native）→ 背景自動補起（比照上方 whisper 的重試）。
+            self._retry_llm_service_if_down(services)
 
         # 依優先序找出第一個阻擋原因
         if not docker_installed:
