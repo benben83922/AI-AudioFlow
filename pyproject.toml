@@ -28,6 +28,7 @@ build = [
     # （gi 在 binary 內載入失敗時，pywebview 會自動 fallback 到 qt，見 webview/guilib.py）
     "PyQt6>=6.5; sys_platform == 'linux'",
     "PyQt6-WebEngine>=6.5; sys_platform == 'linux'",
+    "QtPy>=2.4; sys_platform == 'linux'",   # pywebview 的 qt 後端實際 import 的是 qtpy（包一層 PyQt6）
 ]
 dev = [
     "pytest>=8.0",
