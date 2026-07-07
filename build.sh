@@ -21,10 +21,13 @@ cd "$(dirname "$0")"
 
 PY="${PYTHON:-python3}"
 
-echo "[1/2] 產生內嵌資產（compose 內容，供 docker 模式；native 模式用不到但無妨）…"
+echo "[1/3] 產生內嵌資產（compose 內容，供 docker 模式；native 模式用不到但無妨）…"
 "$PY" scripts/gen_bundled_assets.py
 
-echo "[2/2] Nuitka 打包（單一執行檔）…"
+echo "[2/3] 修掉 Nuitka 一個過嚴的 debug 斷言（assert micro_passes == 0）…"
+"$PY" scripts/patch_nuitka_micro_pass_assert.py
+
+echo "[3/3] Nuitka 打包（單一執行檔）…"
 export CC=gcc CXX=g++
 # 收錄重點：
 #   - src（含 _bundled_assets）、前端

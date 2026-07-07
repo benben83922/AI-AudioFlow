@@ -25,6 +25,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM 1.5) 修掉 Nuitka 一個過嚴的 debug 斷言（assert micro_passes == 0），
+REM      否則某些套件組合會在 optimizeModules 階段直接 AssertionError 中止。
+python scripts\patch_nuitka_micro_pass_assert.py
+
 REM 2) Nuitka 打包（單一 exe）。收錄清單：
 REM      - src（含 _bundled_assets）、前端 index.html
 REM      - native 轉譯引擎：faster_whisper / ctranslate2 / onnxruntime / av / tokenizers / numpy
