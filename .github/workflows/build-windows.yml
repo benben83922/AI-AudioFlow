@@ -27,17 +27,8 @@ jobs:
 
       - name: Build single exe (Nuitka onefile)
         shell: cmd
-        run: |
-          python scripts\gen_bundled_assets.py
-          python -m nuitka ^
-            --standalone --onefile --assume-yes-for-downloads ^
-            --windows-console-mode=disable ^
-            --company-name=AudioFlow --product-name="AI AudioFlow" ^
-            --file-version=0.1.0 --product-version=0.1.0 ^
-            --include-package=src ^
-            --include-data-dir=src/frontend=src/frontend ^
-            --output-dir=dist --output-filename=AudioFlow.exe ^
-            app.py
+        # 直接呼叫 build.bat，跟本機打包用同一份指令，避免兩邊清單各改各的漂移掉
+        run: build.bat
 
       - name: Upload exe artifact
         uses: actions/upload-artifact@v4
