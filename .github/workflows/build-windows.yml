@@ -12,6 +12,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest          # 乾淨的雲端 Windows，無 Acronis/防毒干擾
+    env:
+      PYTHONUTF8: "1"                 # runner 預設 cp1252，中文 print() 會 UnicodeEncodeError
 
     steps:
       - name: Checkout
