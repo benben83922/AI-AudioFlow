@@ -54,8 +54,8 @@ python -m nuitka ^
   --include-package=tokenizers ^
   --include-package=numpy ^
   --include-package=pyaudiowpatch ^
-  --include-package-data=sounddevice ^
-  --include-package-data=soundfile ^
+  --include-package=sounddevice ^
+  --include-package=soundfile ^
   --include-package=clr_loader ^
   --include-package=pythonnet ^
   --output-dir=dist ^
