@@ -52,7 +52,6 @@ python -m nuitka ^
   --include-package=av ^
   --include-package-data=av ^
   --include-package=tokenizers ^
-  --include-package=numpy ^
   --include-package=pyaudiowpatch ^
   --include-package=sounddevice ^
   --include-package=soundfile ^
