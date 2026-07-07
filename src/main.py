@@ -15,16 +15,35 @@ import logging
 import subprocess
 from pathlib import Path
 
+
+def _is_frozen() -> bool:
+    """打包後（Nuitka / PyInstaller）依賴已內嵌，不需也不該 pip install。"""
+    return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
+
+
+def _fix_frozen_console() -> None:
+    """--windows-console-mode=disable 打包後 sys.stdout/stderr 會是 None
+    （跟 pythonw.exe 一樣，沒有主控台可寫）。logging 預設寫 stderr，第一次
+    log 就會 AttributeError，而且是在視窗建立「之前」——使用者只會看到
+    程式閃一下就沒了，什麼都看不到。改寫到工作目錄的 log 檔，同時也保護
+    任何其他會寫 stdout/stderr 的呼叫（print、warnings.warn 等）。"""
+    if not _is_frozen() or (sys.stdout is not None and sys.stderr is not None):
+        return
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    log_dir = Path(base) / "AudioFlow" if base else Path(sys.executable).resolve().parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_dir / "app.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or log_file
+    sys.stderr = sys.stderr or log_file
+
+
+_fix_frozen_console()
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-
-def _is_frozen() -> bool:
-    """打包後（Nuitka / PyInstaller）依賴已內嵌，不需也不該 pip install。"""
-    return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
 
 
 def _pip_install(root: Path) -> bool:
