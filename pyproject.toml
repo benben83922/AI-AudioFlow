@@ -19,7 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 build = [
-    "nuitka[onefile]>=2.0",
+    # 4.1.x 有 optimizer 內部迴歸（assert micro_passes == 0，見 Nuitka#3946），先釘在 4.0.x
+    "nuitka[onefile]>=2.0,<4.1",
     "Pillow>=11.0",
     "ordered-set>=4.0",
     "setuptools<81",
