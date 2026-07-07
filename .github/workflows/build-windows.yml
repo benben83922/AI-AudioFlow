@@ -38,3 +38,11 @@ jobs:
           name: AudioFlow-exe
           path: dist/AudioFlow.exe
           if-no-files-found: error     # build 失敗（無 exe）就讓任務紅燈
+
+      - name: Upload Nuitka crash report (若失敗)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuitka-crash-report
+          path: nuitka-crash-report.xml
+          if-no-files-found: ignore
