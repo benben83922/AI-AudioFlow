@@ -29,6 +29,14 @@ REM 1.5) 修掉 Nuitka 一個過嚴的 debug 斷言（assert micro_passes == 0�
 REM      否則某些套件組合會在 optimizeModules 階段直接 AssertionError 中止。
 python scripts\patch_nuitka_micro_pass_assert.py
 
+REM 1.6) 把 webview.platforms.win32 加進 Nuitka pywebview plugin 的 Windows 白名單，
+REM      否則打包出的 exe 啟動即 ImportError（視窗建立前閃退，雙擊無反應）。
+python scripts\patch_nuitka_pywebview_win32.py
+if errorlevel 1 (
+  echo [錯誤] 修補 Nuitka pywebview plugin 失敗，中止打包。
+  exit /b 1
+)
+
 REM 2) Nuitka 打包（單一 exe）。收錄清單：
 REM      - src（含 _bundled_assets）、前端 index.html
 REM      - native 轉譯引擎：faster_whisper / ctranslate2 / onnxruntime / av / tokenizers / numpy
