@@ -41,6 +41,10 @@ REM 2) Nuitka 打包（單一 exe）。收錄清單：
 REM      - src（含 _bundled_assets）、前端 index.html
 REM      - native 轉譯引擎：faster_whisper / ctranslate2 / onnxruntime / av / tokenizers / numpy
 REM        （都是有編譯擴充 + 資料檔/DLL 的重套件，Nuitka 易漏收，必須明確收進來）
+REM      - ⚠️ av «不可»用 --include-package：PyAV wheel 同名模組同時有 .py（Cython
+REM        pure-mode 原始碼，開頭就 import cython）和編譯好的 .pyd，include-package
+REM        逐檔掃描會兩份都收，執行期編譯版蓋掉 .pyd → No module named 'cython'。
+REM        讓 faster_whisper 的 import 正常追蹤即可（擴充模組優先），只留 package-data。
 REM      - 錄音：pyaudiowpatch（WASAPI loopback）、sounddevice/soundfile 的 PortAudio/libsndfile DLL
 REM      - pywebview 的 Windows(WebView2) 後端：clr_loader / pythonnet
 REM    注意：caret(^) 行接續中「不可」插入 REM；註解一律放在此區塊。
@@ -61,7 +65,6 @@ python -m nuitka ^
   --include-package-data=ctranslate2 ^
   --include-package=onnxruntime ^
   --include-package-data=onnxruntime ^
-  --include-package=av ^
   --include-package-data=av ^
   --include-package=tokenizers ^
   --include-package=pyaudiowpatch ^

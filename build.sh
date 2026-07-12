@@ -32,6 +32,9 @@ export CC=gcc CXX=g++
 # 收錄重點：
 #   - src（含 _bundled_assets）、前端
 #   - native 轉譯引擎：faster_whisper / ctranslate2 / onnxruntime / av / tokenizers / numpy
+#   - ⚠️ av 不可用 --include-package：wheel 同名模組同時有 .py（Cython pure-mode，
+#     開頭就 import cython）與編譯擴充，include-package 會兩份都收、執行期 .py 版
+#     蓋掉擴充 → No module named 'cython'。靠 import 追蹤自然收錄即可，只留 package-data。
 #   - 錄音：sounddevice / soundfile
 #   - GUI：PyQt6（QtWebEngine）用 --enable-plugin=pyqt6 自動收齊
 #     GTK/WebKit2GTK 與系統深度整合無法內嵌，改用可打包的 PyQt6 後端。
@@ -50,7 +53,6 @@ export CC=gcc CXX=g++
   --include-package-data=ctranslate2 \
   --include-package=onnxruntime \
   --include-package-data=onnxruntime \
-  --include-package=av \
   --include-package-data=av \
   --include-package=tokenizers \
   --include-package=sounddevice \

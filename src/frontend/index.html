@@ -67,6 +67,8 @@
     *, *::before, *::after { box-sizing: border-box; }
     body { -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; }
     input, textarea { user-select: text; -webkit-user-select: text; }
+    /* 日誌內容要能選取複製（body 全域關閉了 user-select） */
+    #log-body, #log-body * { user-select: text; -webkit-user-select: text; cursor: text; }
 
     .nav-item {
       display: flex; align-items: center; gap: 10px;
