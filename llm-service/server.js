@@ -61,7 +61,10 @@ function runClaude(conversation, systemText) {
     child.on("close", (code) =>
       code === 0
         ? finish(resolve, out)
-        : finish(reject, new Error(err.trim() || `claude exit ${code}`))
+        // claude 常把錯誤原因印在 stdout（如「API Error: 401 Invalid bearer token」），
+        // stderr 反而是空的 —— 兩邊都收，錯誤訊息才進得了 log 與 500 回應
+        : finish(reject, new Error(
+            [err.trim(), out.trim()].filter(Boolean).join("\n") || `claude exit ${code}`))
     );
     child.stdin.write(conversation);
     child.stdin.end();

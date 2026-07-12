@@ -198,7 +198,10 @@ class ServicesMixin:
         if not lines and not env_path.exists():
             return
         try:
-            env_path.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
+            # newline="\n"：Windows 文字模式預設會把 \n 翻成 \r\n，\r 會黏進
+            # token 值跟著 compose 傳進容器，claude 直接 401 Invalid bearer token。
+            env_path.write_text(("\n".join(lines) + "\n") if lines else "",
+                                encoding="utf-8", newline="\n")
         except Exception as e:
             logger.error("寫入 .env 失敗：%s", e)
 

@@ -7,6 +7,21 @@ from src.bridge._helpers import _ok, _err, ErrorType
 logger = logging.getLogger(__name__)
 
 
+def _claude_token_problem(token: str) -> str | None:
+    """檢查 Claude 訂閱 token 是否明顯貼壞了；有問題回傳給使用者看的訊息。
+
+    實際案例：從終端機複製 claude setup-token 輸出時漏掉前半段
+    （存進來的值沒有 sk-ant- 前綴），到了 LLM 這步才 401，很難追。
+    在存入時就把關。前綴若未來變動，放寬這裡即可。
+    """
+    if any(c.isspace() for c in token):
+        return "Claude token 含空白或換行——多半是從終端機複製時斷行了，請重新複製完整一行"
+    if not token.startswith("sk-ant-"):
+        return ("Claude token 應以 sk-ant-oat01- 開頭。請執行 claude setup-token "
+                "並複製「完整」輸出（可能折成多行，要從 sk-ant 開頭複製到最後）")
+    return None
+
+
 class SettingsMixin:
     """設定管理 — API 金鑰、儲存路徑、分發目標。"""
 
@@ -47,6 +62,9 @@ class SettingsMixin:
         token = (claude_token or "").strip()
         # 非空、且不是「全是遮罩圓點」才存（避免把 •••• 當成 token）
         if token and set(token) != {"•"}:
+            bad = _claude_token_problem(token)
+            if bad:
+                return _err(ErrorType.VALIDATION, bad)
             config["api_keys"]["claude"] = token
         config["setup_done"] = True
         self._save_config(config)
@@ -68,6 +86,12 @@ class SettingsMixin:
             return old if (not new or set(new) <= {"•"}) else new
 
         config = self._load_config()
+        # 只驗證「真的要寫入的新值」（空字串/純遮罩會被 _keep 忽略，不驗）
+        new_claude = (claude_key or "").strip()
+        if new_claude and not set(new_claude) <= {"•"}:
+            bad = _claude_token_problem(new_claude)
+            if bad:
+                return _err(ErrorType.VALIDATION, bad)
         config["api_keys"]["whisper"] = _keep(whisper_key, config["api_keys"].get("whisper", ""))
         config["api_keys"]["claude"] = _keep(claude_key, config["api_keys"].get("claude", ""))
         self._save_config(config)

@@ -22,12 +22,12 @@ def test_complete_setup_marks_done_and_saves(bridge, tmp_path, monkeypatch):
     """測試點 #1：完成首次設定 → setup_done、存錄音夾與 token；不真的拉服務。"""
     monkeypatch.setattr(bridge, "start_all_services_async", lambda: None)
     rec = tmp_path / "myrec"
-    r = bridge.complete_setup(str(rec), "tok-abc")
+    r = bridge.complete_setup(str(rec), "sk-ant-oat01-abc")
     assert r["success"] is True
     assert bridge.setup_completed() is True
     cfg = bridge._load_config()
     assert cfg["storage"]["local_path"] == str(rec)
-    assert cfg["api_keys"]["claude"] == "tok-abc"
+    assert cfg["api_keys"]["claude"] == "sk-ant-oat01-abc"
 
 
 def test_complete_setup_ignores_masked_token(bridge, monkeypatch):
@@ -46,17 +46,38 @@ def test_get_setup_state_reflects_configured(bridge, monkeypatch):
 
 def test_save_api_keys_masking_does_not_overwrite(bridge):
     """測試點 #11：有效值存得進去；空字串/遮罩不覆寫既有值。"""
-    bridge.save_api_keys("", "tok1")
-    assert bridge._load_config()["api_keys"]["claude"] == "tok1"
+    bridge.save_api_keys("", "sk-ant-oat01-tok1")
+    assert bridge._load_config()["api_keys"]["claude"] == "sk-ant-oat01-tok1"
     # 遮罩 → 保留
     bridge.save_api_keys("", "••••")
-    assert bridge._load_config()["api_keys"]["claude"] == "tok1"
+    assert bridge._load_config()["api_keys"]["claude"] == "sk-ant-oat01-tok1"
     # 空字串 → 保留
     bridge.save_api_keys("", "")
-    assert bridge._load_config()["api_keys"]["claude"] == "tok1"
+    assert bridge._load_config()["api_keys"]["claude"] == "sk-ant-oat01-tok1"
     # 新值 → 覆寫
-    bridge.save_api_keys("", "tok2")
-    assert bridge._load_config()["api_keys"]["claude"] == "tok2"
+    bridge.save_api_keys("", "sk-ant-oat01-tok2")
+    assert bridge._load_config()["api_keys"]["claude"] == "sk-ant-oat01-tok2"
+
+
+def test_token_validation_rejects_incomplete_paste(bridge, monkeypatch):
+    """貼壞的 token 存入時就擋下（實際案例：終端機複製漏了 sk-ant- 前綴，
+    到 LLM 整理才 401，難追）。complete_setup 與 save_api_keys 都要把關。"""
+    monkeypatch.setattr(bridge, "start_all_services_async", lambda: None)
+    r = bridge.complete_setup("/tmp/x", "zWA9c8-only-tail-copied")
+    assert r["success"] is False and "sk-ant" in r["error"]["message"]
+    assert bridge._load_config()["api_keys"]["claude"] == ""
+    # 中段含換行（strip 清不掉）也要擋
+    r = bridge.save_api_keys("", "sk-ant-oat01-ab\ncd")
+    assert r["success"] is False
+    assert bridge._load_config()["api_keys"]["claude"] == ""
+
+
+def test_env_file_written_lf_only(bridge):
+    """.env 必須 LF：Windows 文字模式寫檔會產生 CRLF，\\r 黏進 token 值
+    跟著 compose 傳進容器 → claude 401 Invalid bearer token。"""
+    bridge.save_api_keys("", "sk-ant-oat01-tok3")
+    env = (bridge._data_root / ".env").read_bytes()
+    assert b"sk-ant-oat01-tok3\n" in env and b"\r" not in env
 
 
 def test_save_summary_prompt_roundtrip_and_clear(bridge):
