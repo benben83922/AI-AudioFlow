@@ -68,7 +68,8 @@ class SettingsMixin:
             config["api_keys"]["claude"] = token
         config["setup_done"] = True
         self._save_config(config)
-        self._sync_claude_token_env()     # 同步 token 到 .env
+        if self._sync_claude_token_env():  # 同步 token 到 .env；有變則重建容器
+            self._recreate_llm_async()
         logger.info("首次設定完成，錄音資料夾＝%s，Claude token %s",
                     local_path.strip() or "(預設)", "已填" if config["api_keys"]["claude"] else "未填")
         self.start_all_services_async()   # 設定完才拉服務（無 token 則 LLM/openclaw 會被擋）
@@ -95,7 +96,8 @@ class SettingsMixin:
         config["api_keys"]["whisper"] = _keep(whisper_key, config["api_keys"].get("whisper", ""))
         config["api_keys"]["claude"] = _keep(claude_key, config["api_keys"].get("claude", ""))
         self._save_config(config)
-        self._sync_claude_token_env()   # 立即同步 .env（含清空時移除舊 token）
+        if self._sync_claude_token_env():   # 立即同步 .env（含清空時移除舊 token）
+            self._recreate_llm_async()      # token 有變 → 舊容器抱著舊值，必須重建
         logger.info("API keys saved（claude token %s）", "已設定" if config["api_keys"]["claude"] else "未設定")
         return _ok()
 

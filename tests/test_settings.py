@@ -72,6 +72,22 @@ def test_token_validation_rejects_incomplete_paste(bridge, monkeypatch):
     assert bridge._load_config()["api_keys"]["claude"] == ""
 
 
+def test_token_change_triggers_llm_recreate(bridge, monkeypatch):
+    """token 變更 → 觸發 llm-service 重建；沒變 → 不動。
+    compose 環境變數只在容器建立時注入，光改 .env 舊容器不會吃到（實際踩過：
+    換了 token 仍持續 401，因為容器抱著舊值）。"""
+    calls = []
+    monkeypatch.setattr(bridge, "_recreate_llm_async", lambda: calls.append(1))
+    bridge.save_api_keys("", "sk-ant-oat01-tokA")
+    assert len(calls) == 1
+    # 同值再存一次 → .env 沒變，不重建
+    bridge.save_api_keys("", "sk-ant-oat01-tokA")
+    assert len(calls) == 1
+    # 換新值 → 重建
+    bridge.save_api_keys("", "sk-ant-oat01-tokB")
+    assert len(calls) == 2
+
+
 def test_env_file_written_lf_only(bridge):
     """.env 必須 LF：Windows 文字模式寫檔會產生 CRLF，\\r 黏進 token 值
     跟著 compose 傳進容器 → claude 401 Invalid bearer token。"""

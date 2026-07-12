@@ -172,11 +172,14 @@ class ServicesMixin:
     def _claude_token(self) -> str:
         return self._load_config().get("api_keys", {}).get("claude", "").strip()
 
-    def _sync_claude_token_env(self) -> None:
+    def _sync_claude_token_env(self) -> bool:
         """讓 .env 的 CLAUDE_CODE_OAUTH_TOKEN 與設定一致（供 docker compose 自動載入）。
 
         - 設定有 token → 寫入/更新該行（保留 .env 其他行）。
         - 設定清空 token → 移除該行（避免殘留舊 token）。
+
+        回傳 token 值是否有變——變了的話呼叫端要負責讓 llm-service 重建
+        （compose 的環境變數只在容器建立時注入，光改 .env 舊容器不會吃到）。
         """
         token = self._claude_token()
         env_path = getattr(self, "_data_root", self._project_root) / ".env"
@@ -189,6 +192,10 @@ class ServicesMixin:
                 logger.warning("讀取 .env 失敗：%s", e)
                 existing = []
 
+        old = next((l.split("=", 1)[1] for l in existing
+                    if l.strip().startswith("CLAUDE_CODE_OAUTH_TOKEN=")), "")
+        changed = old != (token or "")
+
         # 先移除舊的 token 行，再視情況補上新的
         lines = [l for l in existing if not l.strip().startswith("CLAUDE_CODE_OAUTH_TOKEN=")]
         if token:
@@ -196,7 +203,7 @@ class ServicesMixin:
 
         # token 為空、且 .env 本來就不存在 → 不要憑空建立空檔
         if not lines and not env_path.exists():
-            return
+            return False
         try:
             # newline="\n"：Windows 文字模式預設會把 \n 翻成 \r\n，\r 會黏進
             # token 值跟著 compose 傳進容器，claude 直接 401 Invalid bearer token。
@@ -204,6 +211,30 @@ class ServicesMixin:
                                 encoding="utf-8", newline="\n")
         except Exception as e:
             logger.error("寫入 .env 失敗：%s", e)
+            return False
+        return changed
+
+    def _recreate_llm_async(self) -> None:
+        """token 變更後，若 llm-service 容器已在跑，背景強制 recreate 讓新值生效。
+
+        沒有這步的實際災情：使用者在設定頁換了 token，.env 已更新，但舊容器
+        仍抱著建立當下的舊 token，之後每次整理都 401，且重試永遠不會好。
+        """
+        def _job():
+            try:
+                with self._compose_lock:
+                    if not self._compose_running("llm-service"):
+                        return   # 沒在跑就不動；下次 _compose_up 自然帶到新 .env
+                    r = self._run_compose(
+                        ["up", "-d", "--force-recreate", "llm-service"], timeout=300)
+                    if r.returncode != 0:
+                        logger.error("token 變更後重建 llm-service 失敗：%s",
+                                     (r.stderr or "").strip()[:300])
+                    else:
+                        logger.info("token 已變更，llm-service 容器已重建")
+            except Exception as e:
+                logger.warning("token 變更後重建 llm-service 例外：%s", e)
+        threading.Thread(target=_job, daemon=True, name="llm-recreate").start()
 
     def _compose_up(self, svc: str) -> None:
         """啟動單一 compose 服務（先判斷是否已在跑）。串行化避免並行 up。"""
