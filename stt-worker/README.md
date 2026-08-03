@@ -60,7 +60,7 @@ python3 worker.py
 | `STT_LANGUAGE` | （空＝自動） | 例：`zh` |
 | `STT_RESPONSE_FORMAT` | `text` | `text`/`json`/`srt`/`vtt` |
 | `STT_POLL_INTERVAL` | `5` | 輪詢秒數 |
-| `STT_REQUEST_TIMEOUT` | `600` | 單檔逾時（長錄音調大） |
+| `STT_REQUEST_TIMEOUT` | `600` | 單檔 HTTP 逾時的**下限**；實際 read 逾時取 `max(此值, 300 + 音檔秒數 × 1.5)`，長錄音自動放寬 |
 
 ## 待辦 / 可強化
 
