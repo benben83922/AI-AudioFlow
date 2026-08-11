@@ -31,6 +31,14 @@ STT_CONTAINER = "whisper-stt-server"
 STT_IMAGE = "hwdsl2/whisper-server@sha256:008ef78e8164be1a52d3c16a0a4702af4190bc355c057e481ceb35af739ab184"
 STT_PORT = 9000
 
+# 容器建立參數的版本戳（寫成 label 貼在容器上）。docker 的 -e / -p / -v 只在容器
+# 「建立」時生效，改了 _stt_run_args() 之後既有容器不會自動吃到，而 ensure 見它在跑
+# 就直接跳過 → 舊參數永遠留著（同 llm-service 換 token 那次的災情）。
+# 改動 _stt_run_args() 就把版本 +1，ensure_stt_container 會偵測不符並強制重建。
+# 重建不會重新下載模型：模型放在 named volume whisper-data（約 1.5 GB），與容器無關。
+STT_SPEC_LABEL = "audioflow.stt-spec"
+STT_SPEC_VERSION = "2"          # v2：加上 WHISPER_MAX_UPLOAD_MB=0
+
 _CREATE_NO_WINDOW = 0x08000000             # Windows：不閃主控台視窗
 
 # 錄音「當下」真正需要就緒的服務：whisper（轉譯引擎）+ STT worker（送轉譯）。
@@ -146,14 +154,63 @@ class DockerMixin:
             "run", "-d",
             "--name", STT_CONTAINER,
             "--restart=always",
+            "--label", f"{STT_SPEC_LABEL}={STT_SPEC_VERSION}",
             "-p", f"{STT_PORT}:9000",
             "-v", "whisper-data:/var/lib/whisper",
             "-e", "WHISPER_MODEL=large-v3-turbo",
             "-e", "WHISPER_DEVICE=cpu",
             "-e", "WHISPER_COMPUTE_TYPE=int8",
             "-e", f"WHISPER_THREADS={threads}",
+            # 單檔上傳上限，0＝不限。server 預設 1024 MB，而錄音是 44.1 kHz 立體聲
+            # PCM16（176 kB/s），約 101 分鐘就超過並被回 413（實機踩到）。上傳落地在
+            # 容器內的 TMPDIR，位於 overlay 磁碟而非 tmpfs，放寬不會吃掉 RAM。
+            "-e", "WHISPER_MAX_UPLOAD_MB=0",
             STT_IMAGE,
         ]
+
+    def _stt_spec_version(self) -> str:
+        """既有容器建立時貼的參數版本戳；沒有 label（舊容器）或查不到時回空字串。"""
+        try:
+            r = _run_docker([
+                "inspect", STT_CONTAINER,
+                "--format",
+                '{{if .Config.Labels}}{{index .Config.Labels "'
+                + STT_SPEC_LABEL + '"}}{{end}}',
+            ])
+        except Exception:
+            return ""
+        return (r.stdout or "").strip() if r.returncode == 0 else ""
+
+    def _remove_stt_container(self) -> bool:
+        try:
+            r = _run_docker(["rm", "-f", STT_CONTAINER], timeout=60)
+        except Exception as e:
+            logger.error("移除 whisper 容器失敗：%s", e)
+            return False
+        if r.returncode != 0:
+            logger.error("docker rm 失敗：%s", (r.stderr or "").strip())
+            return False
+        return True
+
+    def _create_stt_container(self) -> None:
+        """docker run 建立容器（首次會拉 image）。呼叫端需已持有 _stt_lock。"""
+        self.__class__._stt_status = "pulling"
+        self.__class__._stt_message = "首次啟動：下載 whisper 映像中，請稍候…"
+        logger.info("建立 STT 容器（首次需下載 image）…")
+        try:
+            r = _run_docker(self._stt_run_args(), timeout=900)
+        except Exception as e:
+            self.__class__._stt_status = "error"
+            self.__class__._stt_message = f"建立容器失敗：{e}"
+            return
+        if r.returncode != 0:
+            self.__class__._stt_status = "error"
+            self.__class__._stt_message = f"建立容器失敗：{(r.stderr or '').strip()[:200]}"
+            logger.error("docker run 失敗：%s", r.stderr)
+            return
+        self.__class__._stt_status = "running"
+        self.__class__._stt_message = ""
+        logger.info("STT 容器已建立並啟動")
 
     # ── 容器生命週期 ──
 
@@ -173,6 +230,21 @@ class DockerMixin:
                 return
 
             cs = self._container_state()
+
+            # 建立參數已更新（例如新增了上傳上限的 env）→ 既有容器吃不到，先砍掉重建。
+            if cs != "absent":
+                found = self._stt_spec_version()
+                if found != STT_SPEC_VERSION:
+                    logger.info("whisper 容器參數已更新（spec %s → %s），重建容器…",
+                                found or "無", STT_SPEC_VERSION)
+                    if not self._remove_stt_container():
+                        self.__class__._stt_status = "error"
+                        self.__class__._stt_message = (
+                            "重建 whisper 容器失敗，請手動執行："
+                            f"docker rm -f {STT_CONTAINER}")
+                        return
+                    cs = "absent"
+
             if cs == "running":
                 self.__class__._stt_status = "running"
                 self.__class__._stt_message = ""
@@ -191,23 +263,7 @@ class DockerMixin:
                 return
 
             # absent → 建立（首次會下載 image / 模型，較久）
-            self.__class__._stt_status = "pulling"
-            self.__class__._stt_message = "首次啟動：下載 whisper 映像中，請稍候…"
-            logger.info("建立 STT 容器（首次需下載 image）…")
-            try:
-                r = _run_docker(self._stt_run_args(), timeout=900)
-            except Exception as e:
-                self.__class__._stt_status = "error"
-                self.__class__._stt_message = f"建立容器失敗：{e}"
-                return
-            if r.returncode != 0:
-                self.__class__._stt_status = "error"
-                self.__class__._stt_message = f"建立容器失敗：{(r.stderr or '').strip()[:200]}"
-                logger.error("docker run 失敗：%s", r.stderr)
-                return
-            self.__class__._stt_status = "running"
-            self.__class__._stt_message = ""
-            logger.info("STT 容器已建立並啟動")
+            self._create_stt_container()
         finally:
             self._stt_lock.release()
 

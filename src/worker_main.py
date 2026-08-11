@@ -46,6 +46,17 @@ logger = logging.getLogger("stt-worker")
 
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg"}
 
+# 值得重試的 HTTP 狀態：5xx（服務端暫時性）加上這兩個。其餘 4xx 是永久性錯誤
+# （413 檔案太大 / 415 格式不支援 / 400 參數錯），重試只是把同一個大檔再傳一遍，
+# 花好幾分鐘後得到一模一樣的失敗。
+RETRYABLE_STATUS = {408, 429}
+
+# 轉譯耗時 ÷ 音檔長度的實機比率：large-v3-turbo / CPU int8 / 16 threads / beam=5
+# 量到約 0.36（386 秒音檔 → 139 秒）。真實會議（中文、多人、雜訊、語音重疊）比
+# 乾淨單人語音慢，取 1.5 當上限係數，留約 4 倍餘裕。
+TIMEOUT_FACTOR = 1.5
+TIMEOUT_BASE = 300.0            # 與音檔長度無關的固定開銷（上傳、模型載入、排隊）
+
 
 @dataclass(frozen=True)
 class Config:
@@ -161,6 +172,57 @@ def is_stable(path: Path, stable_seconds: float) -> bool:
 
 # ── 轉譯 ──
 
+def _file_mb(audio: Path) -> float:
+    try:
+        return audio.stat().st_size / (1024 * 1024)
+    except OSError:
+        return 0.0
+
+
+def _http_error_message(e: httpx.HTTPStatusError, audio: Path) -> str:
+    """把 httpx 的英文原文換成使用者看得懂、能行動的說明。
+
+    這段字會被 write_transcribe_error 寫進失敗標記、直接顯示在前端「轉譯失敗詳情」，
+    所以要講「發生什麼」與「怎麼辦」，而不是丟 `Client error '413 ...' for url`。
+    """
+    status = e.response.status_code
+    try:
+        body = e.response.json()
+        detail = body.get("detail", "") if isinstance(body, dict) else ""
+    except Exception:
+        detail = (e.response.text or "").strip()[:200]
+
+    if status == 413:
+        return (
+            f"錄音檔 {_file_mb(audio):.0f} MB 超過轉譯服務的單檔上限"
+            + (f"（服務端說明：{detail}）" if detail else "")
+            + "。請把 whisper 容器的 WHISPER_MAX_UPLOAD_MB 調大或設 0（不限）後重建容器，"
+              "或改用錄音頁的「分段」把長會議切成多段。"
+        )
+    if status == 415:
+        return f"轉譯服務不支援這個音檔格式（{audio.suffix or '無副檔名'}）。{detail}"
+    if status in (401, 403):
+        return f"轉譯服務拒絕存取（HTTP {status}）：請確認 WHISPER_API_KEY 設定。{detail}"
+    return f"轉譯服務回應 HTTP {status}：{detail or e}"
+
+
+def _request_timeout(cfg: Config, audio: Path) -> httpx.Timeout:
+    """依音檔長度算出這一檔的 HTTP 逾時。
+
+    只有 read 需要隨音檔放寬：非串流模式下伺服器在整段推論跑完前不吐任何 byte，
+    所以「整段推論」必須塞進單一個 read 窗口。connect/write 是每次 socket 操作的
+    上限而非總預算，固定值就夠（GB 級檔案走 localhost 上傳只需數秒到數十秒）。
+
+    STT_REQUEST_TIMEOUT 從此是「下限」：短檔仍用它，長檔自動放寬，避免「固定值總有
+    一天不夠」與「伺服器卡死就傻等幾小時」兩邊都踩。讀不到長度（非 wav）則沿用設定值。
+    """
+    seconds = _audio_seconds(audio)
+    read = cfg.request_timeout
+    if seconds:
+        read = max(read, TIMEOUT_BASE + seconds * TIMEOUT_FACTOR)
+    return httpx.Timeout(read, connect=10.0, write=600.0, pool=10.0)
+
+
 def transcribe(cfg: Config, audio: Path) -> str:
     """POST 音檔到 whisper 的 OpenAI 相容端點，回傳逐字稿文字內容。"""
     url = f"{cfg.whisper_url}/v1/audio/transcriptions"
@@ -172,24 +234,41 @@ def transcribe(cfg: Config, audio: Path) -> str:
     if cfg.language:
         data["language"] = cfg.language
 
+    timeout = _request_timeout(cfg, audio)
+    logger.info("送轉譯：%s（%.0f MB，read 逾時 %.0fs）",
+                audio.name, _file_mb(audio), timeout.read)
+
     last_err: Exception | None = None
     for attempt in range(1, cfg.max_retries + 1):
         try:
             with open(audio, "rb") as f:
                 files = {"file": (audio.name, f, "application/octet-stream")}
-                with httpx.Client(timeout=cfg.request_timeout) as client:
+                with httpx.Client(timeout=timeout) as client:
                     resp = client.post(url, headers=headers, data=data, files=files)
             resp.raise_for_status()
             # text/srt/vtt 直接回字串；json 系列回 JSON，取 text 欄位但保留原文
             if cfg.response_format in ("json", "verbose_json"):
                 return resp.text
             return resp.text
+        except httpx.HTTPStatusError as e:
+            msg = _http_error_message(e, audio)
+            status = e.response.status_code
+            if status < 500 and status not in RETRYABLE_STATUS:
+                # 永久性錯誤：立刻放棄，別把 GB 級檔案再傳兩遍拖幾分鐘
+                logger.error("轉譯失敗（HTTP %d，不重試）：%s", status, msg)
+                raise RuntimeError(msg) from e
+            last_err = RuntimeError(msg)
         except Exception as e:
             last_err = e
+
+        if attempt < cfg.max_retries:
             wait = min(2 ** attempt, 30)
             logger.warning("轉譯失敗（第 %d/%d 次）：%s — %ds 後重試",
-                           attempt, cfg.max_retries, e, wait)
+                           attempt, cfg.max_retries, last_err, wait)
             time.sleep(wait)
+        else:
+            logger.warning("轉譯失敗（第 %d/%d 次）：%s",
+                           attempt, cfg.max_retries, last_err)
     raise RuntimeError(f"轉譯重試 {cfg.max_retries} 次仍失敗：{last_err}")
 
 
